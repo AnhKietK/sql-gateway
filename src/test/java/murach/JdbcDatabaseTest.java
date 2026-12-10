@@ -8,14 +8,43 @@ import java.sql.Statement;
 
 import org.junit.jupiter.api.Test;
 
+import murach.business.User;
 import murach.data.ConnectionPool;
 import murach.data.DBUtil;
+import murach.data.UserDB;
 import murach.sql.SQLUtil;
 
 class JdbcDatabaseTest {
 
     @Test
-    void testSelectAndInsertViaSqlGatewayFlow() throws Exception {
+    void testUserDbCrudLifecycle() {
+        String testEmail = "test.ch12@murach.com";
+        User existing = UserDB.selectUser(testEmail);
+        if (existing != null) {
+            UserDB.delete(existing);
+        }
+
+        assertFalse(UserDB.emailExists(testEmail));
+        assertTrue(UserDB.emailExists("jsmith@gmail.com"));
+
+        User user = new User("Test", "User", testEmail);
+        assertEquals(1, UserDB.insert(user));
+        assertTrue(UserDB.emailExists(testEmail));
+
+        User fetched = UserDB.selectUser(testEmail);
+        assertNotNull(fetched);
+        assertEquals("Test", fetched.getFirstName());
+
+        fetched.setFirstName("Updated");
+        assertEquals(1, UserDB.update(fetched));
+        assertEquals("Updated", UserDB.selectUser(testEmail).getFirstName());
+
+        assertEquals(1, UserDB.delete(fetched));
+        assertFalse(UserDB.emailExists(testEmail));
+    }
+
+    @Test
+    void testSqlUtilGetHtmlTable() throws Exception {
         ConnectionPool pool = ConnectionPool.getInstance();
         Connection conn = pool.getConnection();
         assertNotNull(conn);
@@ -24,21 +53,11 @@ class JdbcDatabaseTest {
         ResultSet rs = null;
         try {
             st = conn.createStatement();
-
-            int inserted = st.executeUpdate(
-                    "INSERT INTO User (Email, FirstName, LastName) "
-                    + "VALUES ('mike@murach.com', 'Mike', 'Murach')");
-            assertEquals(1, inserted);
-
             rs = st.executeQuery("SELECT UserID, Email, FirstName, LastName FROM User ORDER BY UserID");
             String html = SQLUtil.getHtmlTable(rs);
             assertTrue(html.startsWith("<table>"));
             assertTrue(html.endsWith("</table>"));
             assertTrue(html.contains("jsmith@gmail.com"));
-            assertTrue(html.contains("mike@murach.com"));
-
-            int deleted = st.executeUpdate("DELETE FROM User WHERE Email = 'mike@murach.com'");
-            assertEquals(1, deleted);
         } finally {
             DBUtil.closeResultSet(rs);
             DBUtil.closeStatement(st);

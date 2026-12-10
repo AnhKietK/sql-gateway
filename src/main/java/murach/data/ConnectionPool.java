@@ -1,5 +1,6 @@
 package murach.data;
 
+import java.net.URI;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -19,19 +20,50 @@ public class ConnectionPool {
     private String fallbackUser;
     private String fallbackPassword;
     private String activeMode;
+    private boolean postgres;
 
     private ConnectionPool() {
         String envUrl = System.getenv("DB_URL");
         String envUser = System.getenv("DB_USER");
         String envPass = System.getenv("DB_PASSWORD");
+        String renderDbUrl = System.getenv("DATABASE_URL");
 
         if (envUrl != null && !envUrl.isBlank()) {
             this.fallbackUrl = envUrl.trim();
             this.fallbackUser = envUser != null ? envUser : "";
             this.fallbackPassword = envPass != null ? envPass : "";
-            this.activeMode = "ENV";
+            this.postgres = this.fallbackUrl.toLowerCase().contains("postgresql");
+            this.activeMode = this.postgres ? "PostgreSQL (DB_URL)" : "ENV";
+            loadDriverIfPostgres(this.postgres);
             initSchemaQuietly();
             return;
+        }
+
+        // Support Render's native DATABASE_URL: postgres(ql)://user:pass@host[:port]/db
+        if (renderDbUrl != null && !renderDbUrl.isBlank()) {
+            try {
+                URI uri = new URI(renderDbUrl.trim());
+                String userInfo = uri.getUserInfo();
+                String user = "";
+                String pass = "";
+                if (userInfo != null && userInfo.contains(":")) {
+                    String[] parts = userInfo.split(":", 2);
+                    user = parts[0];
+                    pass = parts[1];
+                }
+                int port = uri.getPort() > 0 ? uri.getPort() : 5432;
+                String query = uri.getQuery() != null ? "?" + uri.getQuery() : "";
+                this.fallbackUrl = "jdbc:postgresql://" + uri.getHost() + ":" + port + uri.getPath() + query;
+                this.fallbackUser = user;
+                this.fallbackPassword = pass;
+                this.postgres = true;
+                this.activeMode = "PostgreSQL (Render DATABASE_URL)";
+                loadDriverIfPostgres(true);
+                initSchemaQuietly();
+                return;
+            } catch (Exception e) {
+                System.out.println("Invalid DATABASE_URL: " + e.getMessage());
+            }
         }
 
         // Try Tomcat JNDI Resource (META-INF/context.xml -> jdbc/murach)
@@ -45,7 +77,8 @@ public class ConnectionPool {
                         this.fallbackUrl = null;
                         this.fallbackUser = null;
                         this.fallbackPassword = null;
-                        this.activeMode = "MySQL (JNDI Pool)";
+                        this.postgres = testConn.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres");
+                        this.activeMode = "JNDI Pool";
                         ensureSchema(testConn);
                         return;
                     }
@@ -55,10 +88,11 @@ public class ConnectionPool {
             System.out.println("JNDI jdbc/murach unavailable, using embedded H2 MySQL-mode fallback: " + e.getMessage());
         }
 
-        // Embedded H2 in MySQL mode so the app runs immediately in IntelliJ, JUnit, and Render Docker
+        // Embedded H2 in MySQL mode fallback
         this.fallbackUrl = "jdbc:h2:mem:murach;MODE=MySQL;NON_KEYWORDS=USER;DATABASE_TO_LOWER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1";
         this.fallbackUser = "sa";
         this.fallbackPassword = "";
+        this.postgres = false;
         this.activeMode = "H2 Embedded (MySQL mode)";
         try {
             Class.forName("org.h2.Driver");
@@ -66,6 +100,16 @@ public class ConnectionPool {
             System.out.println(e);
         }
         initSchemaQuietly();
+    }
+
+    private void loadDriverIfPostgres(boolean isPg) {
+        if (isPg) {
+            try {
+                Class.forName("org.postgresql.Driver");
+            } catch (ClassNotFoundException e) {
+                System.out.println(e);
+            }
+        }
     }
 
     public static synchronized ConnectionPool getInstance() {
@@ -97,6 +141,14 @@ public class ConnectionPool {
         }
     }
 
+    public boolean isPostgres() {
+        return postgres;
+    }
+
+    public String getUserTable() {
+        return postgres ? "\"User\"" : "User";
+    }
+
     public String getActiveMode() {
         return activeMode;
     }
@@ -112,32 +164,60 @@ public class ConnectionPool {
     }
 
     private void ensureSchema(Connection c) throws SQLException {
-        try (Statement st = c.createStatement()) {
-            st.executeUpdate(
-                "CREATE TABLE IF NOT EXISTS User ("
-                + "UserID INT NOT NULL AUTO_INCREMENT, "
-                + "Email VARCHAR(100) NOT NULL UNIQUE, "
-                + "FirstName VARCHAR(50) NOT NULL, "
-                + "LastName VARCHAR(50) NOT NULL, "
-                + "PRIMARY KEY (UserID))"
-            );
+        String userTbl = getUserTable();
+        String idCol = postgres
+                ? "UserID SERIAL PRIMARY KEY"
+                : "UserID INT NOT NULL AUTO_INCREMENT, PRIMARY KEY (UserID)";
+        String prodIdCol = postgres
+                ? "ProductID SERIAL PRIMARY KEY"
+                : "ProductID INT NOT NULL AUTO_INCREMENT, PRIMARY KEY (ProductID)";
 
-            try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM User")) {
+        try (Statement st = c.createStatement()) {
+            if (postgres) {
+                st.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS \"User\" ("
+                    + idCol + ", "
+                    + "Email VARCHAR(100) NOT NULL UNIQUE, "
+                    + "FirstName VARCHAR(50) NOT NULL, "
+                    + "LastName VARCHAR(50) NOT NULL)"
+                );
+            } else {
+                st.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS User ("
+                    + "UserID INT NOT NULL AUTO_INCREMENT, "
+                    + "Email VARCHAR(100) NOT NULL UNIQUE, "
+                    + "FirstName VARCHAR(50) NOT NULL, "
+                    + "LastName VARCHAR(50) NOT NULL, "
+                    + "PRIMARY KEY (UserID))"
+                );
+            }
+
+            try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + userTbl)) {
                 if (rs.next() && rs.getInt(1) == 0) {
-                    st.executeUpdate("INSERT INTO User (Email, FirstName, LastName) VALUES ('jsmith@gmail.com', 'John', 'Smith')");
-                    st.executeUpdate("INSERT INTO User (Email, FirstName, LastName) VALUES ('andi@murach.com', 'Andrea', 'Steelman')");
-                    st.executeUpdate("INSERT INTO User (Email, FirstName, LastName) VALUES ('joelmurach@yahoo.com', 'Joel', 'Murach')");
+                    st.executeUpdate("INSERT INTO " + userTbl + " (Email, FirstName, LastName) VALUES ('jsmith@gmail.com', 'John', 'Smith')");
+                    st.executeUpdate("INSERT INTO " + userTbl + " (Email, FirstName, LastName) VALUES ('andi@murach.com', 'Andrea', 'Steelman')");
+                    st.executeUpdate("INSERT INTO " + userTbl + " (Email, FirstName, LastName) VALUES ('joelmurach@yahoo.com', 'Joel', 'Murach')");
                 }
             }
 
-            st.executeUpdate(
-                "CREATE TABLE IF NOT EXISTS Product ("
-                + "ProductID INT NOT NULL AUTO_INCREMENT, "
-                + "ProductCode VARCHAR(10) NOT NULL UNIQUE, "
-                + "ProductDescription VARCHAR(150) NOT NULL, "
-                + "ProductPrice DECIMAL(7,2) NOT NULL, "
-                + "PRIMARY KEY (ProductID))"
-            );
+            if (postgres) {
+                st.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS Product ("
+                    + prodIdCol + ", "
+                    + "ProductCode VARCHAR(10) NOT NULL UNIQUE, "
+                    + "ProductDescription VARCHAR(150) NOT NULL, "
+                    + "ProductPrice NUMERIC(7,2) NOT NULL)"
+                );
+            } else {
+                st.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS Product ("
+                    + "ProductID INT NOT NULL AUTO_INCREMENT, "
+                    + "ProductCode VARCHAR(10) NOT NULL UNIQUE, "
+                    + "ProductDescription VARCHAR(150) NOT NULL, "
+                    + "ProductPrice DECIMAL(7,2) NOT NULL, "
+                    + "PRIMARY KEY (ProductID))"
+                );
+            }
 
             try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM Product")) {
                 if (rs.next() && rs.getInt(1) == 0) {

@@ -68,14 +68,14 @@ public class SqlGatewayServlet extends HttpServlet {
         session.setAttribute("sqlResult", sqlResult);
         session.setAttribute("sqlStatement", sqlStatement);
 
-        String url = "/index.jsp";
+        String url = "/sqlGateway/index.jsp";
         getServletContext().getRequestDispatcher(url).forward(request, response);
     }
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
-        getServletContext().getRequestDispatcher("/index.jsp").forward(request, response);
+        getServletContext().getRequestDispatcher("/sqlGateway/index.jsp").forward(request, response);
     }
 
     private String escapeHtml(String s) {
